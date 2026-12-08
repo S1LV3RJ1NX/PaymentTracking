@@ -813,7 +813,7 @@ export function Transactions() {
                             </Tooltip>
                           )}
 
-                          {tab === "Expenses" && (
+                          {tab === "Expenses" && isOwner && (
                             <Tooltip
                               label={
                                 row.values.business_pct === "0"

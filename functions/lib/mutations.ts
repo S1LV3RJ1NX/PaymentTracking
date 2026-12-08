@@ -1,0 +1,166 @@
+import type { Env } from "./types";
+import { ExpenseResultSchema } from "./types";
+import { appendRow, getRow, recalcPaymentStatus, updateRow } from "./sheets";
+import { colsFor, normalizeDate, parseAmount, rowToObject } from "./queries";
+import type { Tab } from "./queries";
+
+export const EXPENSE_CATEGORIES = ExpenseResultSchema.shape.category.options;
+
+/** Columns that may be edited directly. Others are derived (claimable, payment status) or system-managed. */
+export const EDITABLE_FIELDS: Record<Tab, readonly string[]> = {
+  Income: [
+    "date",
+    "client",
+    "invoice_number",
+    "foreign_amount",
+    "currency",
+    "inr_amount",
+    "skydo_prn",
+    "fira_ref",
+  ],
+  Expenses: ["date", "description", "category", "amount_inr", "business_pct", "paid_via", "vendor"],
+};
+
+export class MutationError extends Error {}
+
+/** Row 1 is the header; data rows start at 2. */
+function assertDataRow(tab: Tab, rowNum: number): void {
+  if (!Number.isInteger(rowNum) || rowNum < 2) {
+    throw new MutationError(`${tab} row ${rowNum} is not a data row`);
+  }
+}
+
+/**
+ * Sheets writes use USER_ENTERED, so text starting with = + - @ would be stored as a live
+ * formula. A leading apostrophe makes Sheets keep it as plain text (and isn't displayed).
+ */
+export function asSheetText(value: string): string {
+  return /^[=+\-@]/.test(value) ? `'${value}` : value;
+}
+
+export interface ManualPaymentInput {
+  amount: string;
+  reference: string;
+  date?: string;
+  payment_method?: string;
+}
+
+export async function addManualPayment(
+  env: Env,
+  expenseRowNum: number,
+  input: ManualPaymentInput,
+): Promise<{ paymentRowNum: number; status: string; totalPaid: number }> {
+  assertDataRow("Expenses", expenseRowNum);
+  const expRow = await getRow("Expenses", expenseRowNum, env);
+  if (!expRow[0]) throw new MutationError(`Expenses row ${expenseRowNum} not found`);
+  const expDate = normalizeDate(expRow[0] ?? new Date().toISOString().slice(0, 10));
+  const paymentDate = input.date || expDate;
+
+  const now = new Date().toISOString();
+  const paymentRow = [
+    String(expenseRowNum),
+    paymentDate,
+    input.amount,
+    input.payment_method ?? "upi",
+    asSheetText(input.reference),
+    "",
+    "manual",
+    now,
+  ];
+  const paymentRowNum = await appendRow("Payments", paymentRow, env);
+  const { status, totalPaid } = await recalcPaymentStatus(expenseRowNum, env);
+  return { paymentRowNum, status, totalPaid };
+}
+
+/** Toggle an expense between business (100%) and non-business (0%). */
+export async function moveBusinessType(
+  env: Env,
+  expenseRowNum: number,
+): Promise<{ business_pct: string; claimable_inr: string }> {
+  assertDataRow("Expenses", expenseRowNum);
+  const row = await getRow("Expenses", expenseRowNum, env);
+  if (!row[0]) throw new MutationError(`Expenses row ${expenseRowNum} not found`);
+  const currentPct = row[4] ?? "100";
+  const newPct = currentPct === "0" ? "100" : "0";
+  const amount = parseAmount(row[3]);
+  const newClaimable = String(amount * (parseInt(newPct) / 100));
+
+  const updated = [...row];
+  updated[4] = newPct;
+  updated[5] = newClaimable;
+  await updateRow("Expenses", expenseRowNum, updated, env);
+
+  return { business_pct: newPct, claimable_inr: newClaimable };
+}
+
+function validateField(tab: Tab, field: string, value: string): string {
+  if (!EDITABLE_FIELDS[tab].includes(field)) {
+    throw new MutationError(
+      `${field} cannot be edited on ${tab}. Editable fields: ${EDITABLE_FIELDS[tab].join(", ")}`,
+    );
+  }
+  if (field === "date") {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) throw new MutationError("date must be YYYY-MM-DD");
+    return value;
+  }
+  if (["amount_inr", "inr_amount", "foreign_amount"].includes(field)) {
+    if (!/^-?[\d,]+(\.\d+)?$/.test(value)) throw new MutationError(`${field} must be a number`);
+    return value.replace(/,/g, "");
+  }
+  if (field === "business_pct") {
+    const pct = Number(value);
+    if (value === "" || isNaN(pct) || pct < 0 || pct > 100) {
+      throw new MutationError("business_pct must be 0 to 100");
+    }
+    return String(pct);
+  }
+  if (field === "category") {
+    if (!(EXPENSE_CATEGORIES as readonly string[]).includes(value)) {
+      throw new MutationError(`category must be one of: ${EXPENSE_CATEGORIES.join(", ")}`);
+    }
+    return value;
+  }
+  if (field === "currency") return asSheetText(value.toUpperCase());
+  return asSheetText(value);
+}
+
+/**
+ * Merge `fields` (by column name) into an existing row. For expenses, claimable is
+ * recomputed from amount and business %, and payment status is recalculated when the
+ * amount changes.
+ */
+export async function updateTransactionFields(
+  env: Env,
+  tab: Tab,
+  rowNum: number,
+  fields: Record<string, string>,
+): Promise<{ before: Record<string, string>; after: Record<string, string> }> {
+  const entries = Object.entries(fields);
+  if (entries.length === 0) throw new MutationError("No fields to update");
+
+  assertDataRow(tab, rowNum);
+  const cols = colsFor(tab);
+  const row = await getRow(tab, rowNum, env);
+  if (!row[0]) throw new MutationError(`${tab} row ${rowNum} not found`);
+
+  const updated = cols.map((_, i) => row[i] ?? "");
+  for (const [field, raw] of entries) {
+    updated[cols.indexOf(field)] = validateField(tab, field, String(raw).trim());
+  }
+
+  if (tab === "Expenses") {
+    const amount = parseAmount(updated[3]);
+    const pct = Number(updated[4] || "100");
+    updated[5] = isNaN(amount) ? "" : String(amount * (pct / 100));
+  }
+
+  await updateRow(tab, rowNum, updated, env);
+
+  if (tab === "Expenses" && "amount_inr" in fields) {
+    const { status, totalPaid } = await recalcPaymentStatus(rowNum, env);
+    updated[11] = status;
+    updated[12] = String(totalPaid);
+  }
+
+  return { before: rowToObject(row, cols), after: rowToObject(updated, cols) };
+}

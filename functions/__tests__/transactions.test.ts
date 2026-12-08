@@ -45,6 +45,7 @@ vi.mock("../lib/sheets", () => ({
   appendRow: vi.fn().mockResolvedValue(5),
   findRowByNetInr: vi.fn().mockResolvedValue(null),
   updateFiraColumns: vi.fn().mockResolvedValue(undefined),
+  recalcPaymentStatus: vi.fn().mockResolvedValue({ status: "paid", totalPaid: 1000 }),
 }));
 
 vi.mock("../lib/ocr", () => ({
@@ -528,6 +529,20 @@ describe("PATCH /api/transactions/:id/move", () => {
     );
     expect(res.status).toBe(400);
   });
+
+  it("returns 403 for CA users", async () => {
+    const { updateRow } = await import("../lib/sheets");
+    const res = await app.request(
+      "/api/transactions/Expenses-5/move",
+      {
+        method: "PATCH",
+        headers: { Authorization: `Bearer ${caToken}` },
+      },
+      TEST_ENV,
+    );
+    expect(res.status).toBe(403);
+    expect(vi.mocked(updateRow)).not.toHaveBeenCalled();
+  });
 });
 
 describe("PATCH /api/transactions/:id", () => {
@@ -624,6 +639,51 @@ describe("DELETE /api/transactions/:id", () => {
       },
       TEST_ENV,
     );
+    expect(res.status).toBe(403);
+  });
+});
+
+describe("POST /api/expenses/:rowNum/payments/manual", () => {
+  function postManual(rowNum: string, body: object, token: string) {
+    return app.request(
+      `/api/expenses/${rowNum}/payments/manual`,
+      {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      },
+      TEST_ENV,
+    );
+  }
+
+  it("records a payment and recalculates status", async () => {
+    const { appendRow } = await import("../lib/sheets");
+    const res = await postManual("5", { amount: "1000", reference: "UTR1" }, ownerToken);
+
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as JsonBody;
+    expect((body.data as Record<string, unknown>).status).toBe("paid");
+    const [tab, row] = vi.mocked(appendRow).mock.calls[0]!;
+    expect(tab).toBe("Payments");
+    expect(row.slice(0, 5)).toEqual(["5", "2026-03-15", "1000", "upi", "UTR1"]);
+  });
+
+  it("returns 400 without a reference", async () => {
+    const res = await postManual("5", { amount: "1000" }, ownerToken);
+    expect(res.status).toBe(400);
+  });
+
+  it("returns 404 when the expense row does not exist", async () => {
+    const { getRow, appendRow } = await import("../lib/sheets");
+    vi.mocked(getRow).mockResolvedValueOnce([]);
+    const res = await postManual("999", { amount: "1000", reference: "UTR1" }, ownerToken);
+    expect(res.status).toBe(404);
+    expect(((await res.json()) as JsonBody).code).toBe("NOT_FOUND");
+    expect(appendRow).not.toHaveBeenCalled();
+  });
+
+  it("returns 403 for CA users", async () => {
+    const res = await postManual("5", { amount: "1000", reference: "UTR1" }, caToken);
     expect(res.status).toBe(403);
   });
 });

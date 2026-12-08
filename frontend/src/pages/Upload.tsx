@@ -688,7 +688,7 @@ export function Upload() {
   const isBatchable = uploadType === "expense" || uploadType === "other";
 
   const EMPTY_MANUAL: ManualFields = {
-    date: new Date().toISOString().slice(0, 10),
+    date: new Date().toLocaleDateString("en-CA"), // local YYYY-MM-DD
     amount: "",
     description: "",
     reference: "",

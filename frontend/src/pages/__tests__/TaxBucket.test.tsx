@@ -15,6 +15,7 @@ vi.mock("../../api/dashboard", () => ({
 
 beforeEach(() => {
   vi.clearAllMocks();
+  localStorage.setItem("role", "owner");
 });
 
 function renderPage() {
@@ -261,5 +262,21 @@ describe("TaxBucket page – saving estimate", () => {
     await waitFor(() => {
       expect(saveTaxEstimate).toHaveBeenCalledWith(expect.any(String), 3000000);
     });
+  });
+
+  it("shows the estimate read-only to the CA", async () => {
+    localStorage.setItem("role", "ca");
+    const { getTaxEstimate, saveTaxEstimate } = await import("../../api/tax");
+    const { getDashboardSummary } = await import("../../api/dashboard");
+    vi.mocked(getTaxEstimate).mockResolvedValue(3000000);
+    vi.mocked(getDashboardSummary).mockRejectedValue(new Error("no data"));
+
+    renderPage();
+    const input = await screen.findByDisplayValue("3000000");
+    expect(input).toHaveAttribute("readonly");
+    expect(screen.queryByText("Save")).not.toBeInTheDocument();
+
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(saveTaxEstimate).not.toHaveBeenCalled();
   });
 });

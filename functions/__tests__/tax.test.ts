@@ -147,14 +147,14 @@ describe("PUT /api/tax/estimate", () => {
     expect(kvStore["tax_estimate_FY25-26"]).toBe("2500000");
   });
 
-  it("CA can also save estimate", async () => {
+  it("rejects CA saving an estimate", async () => {
     const res = await authPut(
       "/api/tax/estimate",
       { fy: "FY25-26", estimated_annual: 4000000 },
       caToken,
     );
-    expect(res.status).toBe(200);
-    expect(kvStore["tax_estimate_FY25-26"]).toBe("4000000");
+    expect(res.status).toBe(403);
+    expect(kvStore["tax_estimate_FY25-26"]).toBeUndefined();
   });
 
   it("rejects missing fy", async () => {

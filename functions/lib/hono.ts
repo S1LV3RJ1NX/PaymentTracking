@@ -8,7 +8,6 @@ import { LoginRequestSchema } from "./types";
 import { verifyJwt, verifyPassword, signJwt } from "./auth";
 import { runExtractPipeline, confirmAndWriteToSheets, writeManualExpense } from "./upload-pipeline";
 import {
-  getRows,
   getRow,
   updateRow,
   updateCell,
@@ -19,7 +18,15 @@ import {
 } from "./sheets";
 import { extractDocument } from "./ocr";
 import { deleteFromR2, getFromR2, uploadRawToR2 } from "./storage";
-import { getCurrentFY, getFYDateRange, getFYFromDate } from "./fy";
+import { getCurrentFY, getFYFromDate, todayIST } from "./fy";
+import {
+  getDashboardSummary,
+  getMonthlyBreakdown,
+  listTransactions,
+  normalizeDate,
+} from "./queries";
+import type { Tab } from "./queries";
+import { MutationError, addManualPayment, moveBusinessType } from "./mutations";
 
 type HonoEnv = { Bindings: Env; Variables: { role: Role; username: string } };
 
@@ -226,7 +233,7 @@ app.post("/upload/manual", ownerOnly, async (c) => {
   try {
     const result = await writeManualExpense(
       {
-        date: body.date || new Date().toISOString().slice(0, 10),
+        date: body.date || todayIST(),
         amount,
         description: body.description,
         reference: body.reference ?? "",
@@ -330,88 +337,9 @@ app.post("/files/download", async (c) => {
 
 const VALID_TABS = new Set(["Income", "Expenses"]);
 
-interface TransactionRow {
-  id: string;
-  rowNum: number;
-  tab: string;
-  values: Record<string, string>;
-}
-
-const INCOME_COLS = [
-  "date",
-  "client",
-  "invoice_number",
-  "foreign_amount",
-  "inr_amount",
-  "skydo_prn",
-  "fira_drive_url",
-  "fira_ref",
-  "file_key",
-  "confidence",
-  "added_at",
-  "currency",
-];
-
-const EXPENSE_COLS = [
-  "date",
-  "description",
-  "category",
-  "amount_inr",
-  "business_pct",
-  "claimable_inr",
-  "paid_via",
-  "vendor",
-  "file_key",
-  "confidence",
-  "added_at",
-  "payment_status",
-  "total_paid",
-];
-
-/**
- * Google Sheets may return dates as serial numbers (e.g. "46097") when the
- * column format is Automatic/Number, or in locale formats like "3/27/2026".
- * Normalise to ISO YYYY-MM-DD for reliable string comparison.
- */
-function normalizeDate(raw: string): string {
-  if (!raw) return raw;
-
-  // Already ISO formatted
-  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return raw;
-
-  // Serial number (Excel/Sheets epoch = 1899-12-30)
-  const num = Number(raw);
-  if (!isNaN(num) && num > 40000 && num < 60000) {
-    const epoch = new Date(1899, 11, 30);
-    epoch.setDate(epoch.getDate() + num);
-    return epoch.toISOString().slice(0, 10);
-  }
-
-  // Locale formats like "3/27/2026" or "03/27/2026"
-  const slashMatch = raw.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
-  if (slashMatch) {
-    const [, m, d, y] = slashMatch;
-    return `${y}-${m!.padStart(2, "0")}-${d!.padStart(2, "0")}`;
-  }
-
-  return raw;
-}
-
-function rowToObject(row: string[], cols: string[]): Record<string, string> {
-  const obj: Record<string, string> = {};
-  for (let i = 0; i < cols.length; i++) {
-    obj[cols[i]!] = row[i] ?? "";
-  }
-  if (obj.date) obj.date = normalizeDate(obj.date);
-  return obj;
-}
-
 app.get("/transactions", async (c) => {
   const tab = c.req.query("tab") ?? "Expenses";
   const fy = c.req.query("fy") ?? getCurrentFY();
-  const statusFilter = c.req.query("status");
-  const businessFilter = c.req.query("business");
-  const searchQuery = c.req.query("q")?.toLowerCase();
 
   if (!VALID_TABS.has(tab)) {
     return c.json(
@@ -425,57 +353,14 @@ app.get("/transactions", async (c) => {
   }
 
   try {
-    const { start, end } = getFYDateRange(fy);
-    const allRows = await getRows(tab, c.env);
-    const cols = tab === "Income" ? INCOME_COLS : EXPENSE_COLS;
-
-    const transactions: TransactionRow[] = [];
-
-    for (let i = 1; i < allRows.length; i++) {
-      const row = allRows[i];
-      if (!row || !row[0]) continue;
-
-      const date = normalizeDate(row[0]);
-      row[0] = date;
-      if (date < start || date > end) continue;
-
-      const confidence = row[9] ?? "high";
-      if (statusFilter === "review" && confidence === "high") continue;
-
-      if (tab === "Expenses" && businessFilter !== undefined) {
-        const bpct = row[4] ?? "100";
-        if (businessFilter === "true" && bpct === "0") continue;
-        if (businessFilter === "false" && bpct !== "0") continue;
-      }
-
-      const obj = rowToObject(row, cols);
-
-      if (searchQuery) {
-        const matches = Object.values(obj).some((v) => v.toLowerCase().includes(searchQuery));
-        if (!matches) continue;
-      }
-
-      transactions.push({
-        id: `${tab}-${i + 1}`,
-        rowNum: i + 1,
-        tab,
-        values: obj,
-      });
-    }
-
-    transactions.sort((a, b) => (b.values.date ?? "").localeCompare(a.values.date ?? ""));
-
-    const months: Record<string, TransactionRow[]> = {};
-    for (const t of transactions) {
-      const month = (t.values.date ?? "").slice(0, 7);
-      if (!months[month]) months[month] = [];
-      months[month]!.push(t);
-    }
-
-    return c.json({
-      success: true,
-      data: { rows: transactions, total: transactions.length, months },
+    const data = await listTransactions(c.env, {
+      tab: tab as Tab,
+      fy,
+      status: c.req.query("status"),
+      business: c.req.query("business"),
+      q: c.req.query("q"),
     });
+    return c.json({ success: true, data });
   } catch (err) {
     const msg = err instanceof Error ? err.message : "Failed to fetch transactions";
     console.error("[transactions]", msg);
@@ -728,30 +613,21 @@ app.post("/expenses/:rowNum/payments/manual", ownerOnly, async (c) => {
   }
 
   try {
-    const expRow = await getRow("Expenses", rowNum, c.env);
-    const expDate = normalizeDate(expRow[0] ?? new Date().toISOString().slice(0, 10));
-    const paymentDate = body.date || expDate;
-
-    const now = new Date().toISOString();
-    const paymentRow = [
-      String(rowNum),
-      paymentDate,
-      body.amount,
-      body.payment_method ?? "upi",
-      body.reference,
-      "",
-      "manual",
-      now,
-    ];
-    const paymentRowNum = await appendRow("Payments", paymentRow, c.env);
-
-    const { status, totalPaid } = await recalcPaymentStatus(rowNum, c.env);
+    const { paymentRowNum, status, totalPaid } = await addManualPayment(c.env, rowNum, {
+      amount: body.amount,
+      reference: body.reference,
+      date: body.date,
+      payment_method: body.payment_method,
+    });
 
     return c.json({
       success: true,
       data: { paymentRowNum, paymentKey: "", status, totalPaid },
     });
   } catch (err) {
+    if (err instanceof MutationError) {
+      return c.json({ success: false, error: err.message, code: "NOT_FOUND" }, 404);
+    }
     const msg = err instanceof Error ? err.message : "Failed to add manual payment";
     console.error("[expenses/payments/manual]", msg);
     return c.json({ success: false, error: msg, code: "SHEET_ERROR" }, 500);
@@ -787,7 +663,7 @@ app.delete("/expenses/:rowNum/payments/:paymentRow", ownerOnly, async (c) => {
   }
 });
 
-app.patch("/transactions/:id/move", async (c) => {
+app.patch("/transactions/:id/move", ownerOnly, async (c) => {
   const id = c.req.param("id") ?? "";
   const match = id.match(/^Expenses-(\d+)$/);
   if (!match) {
@@ -803,22 +679,12 @@ app.patch("/transactions/:id/move", async (c) => {
   const rowNum = parseInt(match[1]!, 10);
 
   try {
-    const row = await getRow("Expenses", rowNum, c.env);
-    const currentPct = row[4] ?? "100";
-    const newPct = currentPct === "0" ? "100" : "0";
-    const amount = parseFloat((row[3] ?? "0").replace(/,/g, ""));
-    const newClaimable = String(amount * (parseInt(newPct) / 100));
-
-    const updated = [...row];
-    updated[4] = newPct;
-    updated[5] = newClaimable;
-    await updateRow("Expenses", rowNum, updated, c.env);
-
-    return c.json({
-      success: true,
-      data: { id, business_pct: newPct, claimable_inr: newClaimable },
-    });
+    const result = await moveBusinessType(c.env, rowNum);
+    return c.json({ success: true, data: { id, ...result } });
   } catch (err) {
+    if (err instanceof MutationError) {
+      return c.json({ success: false, error: err.message, code: "NOT_FOUND" }, 404);
+    }
     const msg = err instanceof Error ? err.message : "Failed to move transaction";
     console.error("[transactions/move]", msg);
     return c.json({ success: false, error: msg, code: "SHEET_ERROR" }, 500);
@@ -924,78 +790,8 @@ app.get("/dashboard/summary", async (c) => {
   const fy = c.req.query("fy") ?? getCurrentFY();
 
   try {
-    const { start, end } = getFYDateRange(fy);
-    const [incomeRows, expenseRows] = await Promise.all([
-      getRows("Income", c.env),
-      getRows("Expenses", c.env),
-    ]);
-
-    let ytdIncomeInr = 0;
-    const byClient: Record<string, number> = {};
-    let incomeReviewCount = 0;
-
-    for (let i = 1; i < incomeRows.length; i++) {
-      const row = incomeRows[i];
-      if (!row || !row[0]) continue;
-      const d = normalizeDate(row[0]);
-      if (d < start || d > end) continue;
-
-      const inr = parseFloat((row[4] ?? "0").replace(/,/g, ""));
-      if (!isNaN(inr)) {
-        ytdIncomeInr += inr;
-        const client = row[1] ?? "Unknown";
-        byClient[client] = (byClient[client] ?? 0) + inr;
-      }
-
-      const confidence = row[9] ?? "high";
-      if (confidence !== "high") incomeReviewCount++;
-    }
-
-    let ytdExpenses = 0;
-    let nonBusinessExpenses = 0;
-    const byCategory: Record<string, number> = {};
-    const nonBusinessByCategory: Record<string, number> = {};
-    let expenseReviewCount = 0;
-
-    for (let i = 1; i < expenseRows.length; i++) {
-      const row = expenseRows[i];
-      if (!row || !row[0]) continue;
-      const d2 = normalizeDate(row[0]);
-      if (d2 < start || d2 > end) continue;
-
-      const amountInr = parseFloat((row[3] ?? "0").replace(/,/g, ""));
-      const bpct = row[4] ?? "100";
-      const claimable = parseFloat((row[5] ?? "0").replace(/,/g, ""));
-
-      if (bpct === "0") {
-        if (!isNaN(amountInr)) {
-          nonBusinessExpenses += amountInr;
-          const category = row[2] ?? "other";
-          nonBusinessByCategory[category] = (nonBusinessByCategory[category] ?? 0) + amountInr;
-        }
-      } else {
-        if (!isNaN(claimable)) {
-          ytdExpenses += claimable;
-          const category = row[2] ?? "other";
-          byCategory[category] = (byCategory[category] ?? 0) + claimable;
-        }
-      }
-
-      const confidence = row[9] ?? "high";
-      if (confidence !== "high") expenseReviewCount++;
-    }
-
-    return c.json({
-      success: true,
-      data: {
-        fy,
-        income: { ytd_inr: ytdIncomeInr, by_client: byClient },
-        expenses: { ytd_claimable: ytdExpenses, by_category: byCategory },
-        non_business_expenses: nonBusinessExpenses,
-        non_business_by_category: nonBusinessByCategory,
-        review_count: incomeReviewCount + expenseReviewCount,
-      },
-    });
+    const data = await getDashboardSummary(c.env, fy);
+    return c.json({ success: true, data });
   } catch (err) {
     const msg = err instanceof Error ? err.message : "Failed to compute summary";
     console.error("[dashboard/summary]", msg);
@@ -1007,61 +803,7 @@ app.get("/dashboard/monthly", async (c) => {
   const fy = c.req.query("fy") ?? getCurrentFY();
 
   try {
-    const { start, end } = getFYDateRange(fy);
-    const [incomeRows, expenseRows] = await Promise.all([
-      getRows("Income", c.env),
-      getRows("Expenses", c.env),
-    ]);
-
-    const monthlyIncome: Record<string, number> = {};
-    const monthlyBizExp: Record<string, number> = {};
-    const monthlyNonBizExp: Record<string, number> = {};
-
-    for (let i = 1; i < incomeRows.length; i++) {
-      const row = incomeRows[i];
-      if (!row || !row[0]) continue;
-      const iDate = normalizeDate(row[0]);
-      if (iDate < start || iDate > end) continue;
-
-      const month = iDate.slice(0, 7);
-      const inr = parseFloat((row[4] ?? "0").replace(/,/g, ""));
-      if (!isNaN(inr)) monthlyIncome[month] = (monthlyIncome[month] ?? 0) + inr;
-    }
-
-    for (let i = 1; i < expenseRows.length; i++) {
-      const row = expenseRows[i];
-      if (!row || !row[0]) continue;
-      const eDate = normalizeDate(row[0]);
-      if (eDate < start || eDate > end) continue;
-
-      const month = eDate.slice(0, 7);
-      const bpct = row[4] ?? "100";
-      const amount = parseFloat((row[3] ?? "0").replace(/,/g, ""));
-      if (isNaN(amount)) continue;
-
-      if (bpct === "0") {
-        monthlyNonBizExp[month] = (monthlyNonBizExp[month] ?? 0) + amount;
-      } else {
-        const claimable = parseFloat((row[5] ?? "0").replace(/,/g, ""));
-        monthlyBizExp[month] =
-          (monthlyBizExp[month] ?? 0) + (isNaN(claimable) ? amount : claimable);
-      }
-    }
-
-    const allMonths = new Set([
-      ...Object.keys(monthlyIncome),
-      ...Object.keys(monthlyBizExp),
-      ...Object.keys(monthlyNonBizExp),
-    ]);
-
-    const months = [...allMonths].sort().map((month) => ({
-      month,
-      income: monthlyIncome[month] ?? 0,
-      expenses: (monthlyBizExp[month] ?? 0) + (monthlyNonBizExp[month] ?? 0),
-      businessExpenses: monthlyBizExp[month] ?? 0,
-      nonBusinessExpenses: monthlyNonBizExp[month] ?? 0,
-    }));
-
+    const months = await getMonthlyBreakdown(c.env, fy);
     return c.json({ success: true, data: { fy, months } });
   } catch (err) {
     const msg = err instanceof Error ? err.message : "Failed to compute monthly data";
@@ -1083,7 +825,7 @@ app.get("/tax/estimate", async (c) => {
   }
 });
 
-app.put("/tax/estimate", async (c) => {
+app.put("/tax/estimate", ownerOnly, async (c) => {
   const body = (await c.req.json()) as { fy?: string; estimated_annual?: number };
 
   if (!body.fy || typeof body.estimated_annual !== "number" || body.estimated_annual < 0) {

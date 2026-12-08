@@ -9,6 +9,6 @@
       "@lib/*": ["./lib/*"]
     }
   },
-  "include": ["**/*.ts"],
+  "include": ["**/*.ts", ".well-known/**/*.ts", "../shared/**/*.ts"],
   "exclude": ["node_modules"]
 }

@@ -208,7 +208,9 @@ describe("Transactions page", () => {
     });
   });
 
-  it("shows move button for expenses", async () => {
+  it("shows move button for expenses to the owner", async () => {
+    const { getStoredRole } = await import("../../api/client");
+    vi.mocked(getStoredRole).mockReturnValue("owner");
     renderPage();
     await waitFor(() => {
       const moveButtons = screen.getAllByLabelText(/Move to/);

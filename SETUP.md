@@ -211,7 +211,9 @@ Note: `GOOGLE_DRIVE_ROOT_FOLDER_ID` is no longer needed — files are stored in 
 ```bash
 npx wrangler pages dev frontend/dist \
   --compatibility-date=2025-07-18 \
+  --compatibility-flags=global_fetch_strictly_public \
   --kv FINANCE_KV \
+  --kv OAUTH_KV \
   --r2 FINANCE_R2 \
   --ip 0.0.0.0 \
   --port 8788
@@ -257,12 +259,44 @@ When ready to deploy:
 2. In [Cloudflare Dashboard](https://dash.cloudflare.com) → **Pages** → **Create a project** → connect your repo
 3. Set build command: `cd frontend && npm run build`
 4. Set build output directory: `frontend/dist`
-5. Create a KV namespace in **Workers & Pages → KV** — copy the namespace ID
+5. Create two KV namespaces in **Workers & Pages → KV**: one for app data and one named `OAUTH_KV` for the Claude connector's logins — copy the IDs
 6. Create an R2 bucket named `finance-tracker-docs` in **R2 Object Storage**
 7. Update `wrangler.toml` with the real KV namespace ID
 8. In Pages project **Settings → Environment variables**, add all the same variables from `.dev.vars`
-9. In Pages project **Settings → Bindings**, bind KV (`FINANCE_KV`) and R2 (`FINANCE_R2`)
+9. In Pages project **Settings → Bindings**, bind KV (`FINANCE_KV` and `OAUTH_KV`) and R2 (`FINANCE_R2`)
+   - In **Settings → Runtime → Compatibility flags**, add `global_fetch_strictly_public` for Production and Preview. The Claude connector needs it to look up Claude's identity
 10. Deploy
+
+---
+
+## Connecting Claude (claude.ai)
+
+The app is also a remote MCP server, so Claude can query and update your data in chat — handy for tallying against CA or Skydo reports.
+
+1. Make sure the `OAUTH_KV` binding and the `global_fetch_strictly_public` flag from step 9 above are set, then deploy
+2. In Claude, go to **Customize → Connectors → Add → Add custom connector**
+3. Name it "Finance Tracker" and set the URL to `https://<your-pages-domain>/mcp`
+4. Leave the OAuth client settings on Claude's default (**Claude's OAuth client** / published identity) and leave Client ID and Secret blank
+5. Click **Add**. Claude opens the app's sign-in page; sign in with your usual password
+
+Signing in as Prathamesh gives Claude read and write tools. Signing in as the CA gives read-only tools.
+
+| Tool                    | What it does                                                             |
+| ----------------------- | ------------------------------------------------------------------------ |
+| `list_transactions`     | Income or expenses by FY, date range, category, business type, or search |
+| `get_summary`           | Dashboard totals for a financial year                                    |
+| `get_monthly_breakdown` | Month-by-month income and expenses                                       |
+| `get_expense_payments`  | Payments and references recorded against an expense                      |
+| `find_income_by_amount` | Match an INR amount (Skydo payout, FIRA, bank credit) to an income row   |
+| `get_tax_estimate`      | Same tax calculation as the Tax Bucket page, with what-if gross          |
+| `add_manual_expense`    | Owner only: add a bank-debit expense, marked paid                        |
+| `add_manual_payment`    | Owner only: add a payment with a reference to an expense                 |
+| `update_transaction`    | Owner only: edit fields on an income or expense row                      |
+| `move_business_type`    | Owner only: switch an expense between business and non-business          |
+
+Deleting rows and uploading documents are only available in the web app.
+
+Only Claude (claude.ai, Desktop, mobile and Claude Code) can connect. The server accepts Claude's published client identity only, with no open client registration, so other apps and tools such as the MCP Inspector are refused. This also means nobody can write to your KV storage without signing in.
 
 ---
 

@@ -28,6 +28,11 @@ export function getFYDateRange(fy: string): { start: string; end: string } {
   };
 }
 
+/** Today's date (YYYY-MM-DD) in India, where the business operates; Workers run in UTC. */
+export function todayIST(): string {
+  return new Date(Date.now() + 330 * 60 * 1000).toISOString().slice(0, 10);
+}
+
 export function getCurrentFY(): string {
   return getFYFromDate(new Date().toISOString().slice(0, 10));
 }
