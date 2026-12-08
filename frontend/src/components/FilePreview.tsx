@@ -1,4 +1,5 @@
 import { useEffect, useState, useCallback } from "react";
+import axios from "axios";
 import { api } from "../api/client";
 import type { PaymentEntry } from "../api/transactions";
 import {
@@ -222,7 +223,7 @@ export function FilePreview({
   onPaymentsChanged,
   firaFileKey,
 }: FilePreviewProps) {
-  const [docLabel] = tabLabels ?? ["Document", "Payments"];
+  const [docLabel, secondLabel] = tabLabels ?? ["Document", undefined];
   const isExpenseWithPayments = expenseRowNum !== undefined;
 
   const [activeTab, setActiveTab] = useState<"document" | "payments" | "fira">("document");
@@ -230,6 +231,12 @@ export function FilePreview({
   const [loadingPayments, setLoadingPayments] = useState(false);
   const [selectedPaymentIdx, setSelectedPaymentIdx] = useState(0);
   const [adding, setAdding] = useState(false);
+  const [paymentError, setPaymentError] = useState<string | null>(null);
+
+  const showPaymentError = (err: unknown, fallback: string) => {
+    const serverMsg = axios.isAxiosError(err) ? err.response?.data?.error : undefined;
+    setPaymentError(typeof serverMsg === "string" ? serverMsg : fallback);
+  };
 
   const fetchPayments = useCallback(async () => {
     if (!expenseRowNum) return;
@@ -266,20 +273,21 @@ export function FilePreview({
   const [showManualForm, setShowManualForm] = useState(false);
   const [manualRef, setManualRef] = useState("");
   const [manualAmount, setManualAmount] = useState("");
-  const [manualDate, setManualDate] = useState(new Date().toISOString().slice(0, 10));
+  const [manualDate, setManualDate] = useState(new Date().toLocaleDateString("en-CA"));
   const [manualMethod, setManualMethod] = useState("upi");
 
   const handleAddPayment = async (file: File) => {
     if (!expenseRowNum) return;
     setAdding(true);
+    setPaymentError(null);
     try {
       const compressed = await maybeCompressImage(file);
       await addExpensePayment(expenseRowNum, compressed, paymentAmountInput || undefined);
       setPaymentAmountInput("");
       await fetchPayments();
       onPaymentsChanged?.();
-    } catch {
-      // silent
+    } catch (err) {
+      showPaymentError(err, "Couldn't add the payment proof. Please try again.");
     } finally {
       setAdding(false);
     }
@@ -288,6 +296,7 @@ export function FilePreview({
   const handleAddManualPayment = async () => {
     if (!expenseRowNum || !manualRef.trim() || !manualAmount.trim()) return;
     setAdding(true);
+    setPaymentError(null);
     try {
       await addManualPayment(expenseRowNum, {
         amount: manualAmount,
@@ -300,8 +309,8 @@ export function FilePreview({
       setShowManualForm(false);
       await fetchPayments();
       onPaymentsChanged?.();
-    } catch {
-      // silent
+    } catch (err) {
+      showPaymentError(err, "Couldn't save the reference. Please try again.");
     } finally {
       setAdding(false);
     }
@@ -309,13 +318,14 @@ export function FilePreview({
 
   const handleDeletePayment = async (paymentRow: number) => {
     if (!expenseRowNum) return;
+    setPaymentError(null);
     try {
       await deleteExpensePayment(expenseRowNum, paymentRow);
       await fetchPayments();
       setSelectedPaymentIdx(0);
       onPaymentsChanged?.();
-    } catch {
-      // silent
+    } catch (err) {
+      showPaymentError(err, "Couldn't delete the payment. Please try again.");
     }
   };
 
@@ -381,7 +391,7 @@ export function FilePreview({
                     : "text-text-secondary hover:text-text"
                 }`}
               >
-                Payments
+                {secondLabel ?? "Payments"}
                 {payments.length > 0 && (
                   <span className="bg-accent-blue/20 text-accent-blue ml-1.5 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full px-1 text-[10px] font-semibold">
                     {payments.length}
@@ -398,7 +408,7 @@ export function FilePreview({
                     : "text-text-secondary hover:text-text"
                 }`}
               >
-                FIRA
+                {secondLabel ?? "FIRA"}
                 {firaKeys.length > 1 && (
                   <span className="bg-accent-blue/20 text-accent-blue ml-1.5 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full px-1 text-[10px] font-semibold">
                     {firaKeys.length}
@@ -439,6 +449,11 @@ export function FilePreview({
 
         {activeTab === "payments" && isExpenseWithPayments && (
           <div className="flex min-h-0 flex-1 flex-col">
+            {paymentError && (
+              <div role="alert" className="bg-accent-red/10 mx-4 mt-2 rounded-lg px-3 py-2">
+                <p className="text-accent-red text-xs">{paymentError}</p>
+              </div>
+            )}
             {/* Payment status bar */}
             {invoiceAmount !== undefined && invoiceAmount > 0 && (
               <PaymentStatusBadge
@@ -525,6 +540,7 @@ export function FilePreview({
                         disabled={adding}
                         onChange={(e) => {
                           const f = e.target.files?.[0];
+                          e.target.value = "";
                           if (f) void handleAddPayment(f);
                         }}
                       />
@@ -573,6 +589,7 @@ export function FilePreview({
                       disabled={adding}
                       onChange={(e) => {
                         const f = e.target.files?.[0];
+                        e.target.value = "";
                         if (f) void handleAddPayment(f);
                       }}
                     />

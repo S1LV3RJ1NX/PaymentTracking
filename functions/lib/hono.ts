@@ -35,16 +35,23 @@ export const app = new Hono<HonoEnv>().basePath("/api");
 app.use(
   "*",
   cors({
-    origin: (origin) => {
-      if (!origin) return "*";
-      if (origin.includes("localhost") || origin.includes("127.0.0.1")) return origin;
-      if (origin.endsWith(".pages.dev")) return origin;
-      return origin;
-    },
+    origin: (origin) => (isAllowedCorsOrigin(origin) ? origin : null),
     allowMethods: ["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
     allowHeaders: ["Content-Type", "Authorization"],
   }),
 );
+
+/** The web app is served from the same origin; only local dev and Pages previews need CORS. */
+export function isAllowedCorsOrigin(origin: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(origin);
+  } catch {
+    return false;
+  }
+  if (url.protocol === "http:" && ["localhost", "127.0.0.1"].includes(url.hostname)) return true;
+  return url.protocol === "https:" && url.hostname.endsWith(".pages.dev");
+}
 
 async function authMiddleware(c: Context<HonoEnv>, next: Next) {
   if (c.req.path === "/api/auth/login" && c.req.method === "POST") {
@@ -461,7 +468,8 @@ app.post("/expenses/:rowNum/bill", ownerOnly, async (c) => {
 
     if (newAmount != null && !isNaN(newAmount)) {
       updated[3] = String(newAmount);
-      const pct = parseInt(bpct) || 100;
+      const parsedPct = parseInt(bpct, 10);
+      const pct = isNaN(parsedPct) ? 100 : parsedPct;
       updated[5] = String(newAmount * (pct / 100));
     }
     if (ocrData["vendor"]) updated[7] = String(ocrData["vendor"]);
@@ -750,10 +758,17 @@ app.delete("/transactions/:id", ownerOnly, async (c) => {
   try {
     const row = await getRow(tab, rowNum, c.env);
     const fileKey = row[8] ?? "";
+    const firaKeys =
+      tab === "Income"
+        ? (row[6] ?? "")
+            .split(",")
+            .map((k) => k.trim())
+            .filter(Boolean)
+        : [];
 
-    if (fileKey) {
+    for (const key of [fileKey, ...firaKeys].filter(Boolean)) {
       try {
-        await deleteFromR2(fileKey, c.env);
+        await deleteFromR2(key, c.env);
       } catch (r2Err) {
         console.error("[transactions/delete] R2 cleanup failed (continuing):", r2Err);
       }
@@ -856,5 +871,5 @@ app.onError((err, c) => {
     return c.json({ success: false, error: err.message, code: "VALIDATION_ERROR" }, 400);
   }
   console.error(err);
-  return c.json({ success: false, error: "Internal server error", code: "UNAUTHORIZED" }, 500);
+  return c.json({ success: false, error: "Internal server error", code: "INTERNAL_ERROR" }, 500);
 });

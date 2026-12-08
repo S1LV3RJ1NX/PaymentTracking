@@ -153,7 +153,7 @@ function AttachModal({
   attachType: "payment" | "bill" | "fira";
   hasExistingFile: boolean;
   onAttach: (
-    file: File,
+    files: File[],
     type: "payment" | "bill" | "fira",
     amountOverride?: string,
   ) => void | Promise<void>;
@@ -173,7 +173,7 @@ function AttachModal({
   const [manualMode, setManualMode] = useState(false);
   const [manualRef, setManualRef] = useState("");
   const [manualAmount, setManualAmount] = useState("");
-  const [manualDate, setManualDate] = useState(new Date().toISOString().slice(0, 10));
+  const [manualDate, setManualDate] = useState(new Date().toLocaleDateString("en-CA"));
   const [manualMethod, setManualMethod] = useState("upi");
   const showChoice = attachType === "payment" && hasExistingFile;
 
@@ -367,15 +367,14 @@ function AttachModal({
               accept="image/*,application/pdf"
               multiple={selectedType === "fira"}
               className="text-text mb-4 block w-full text-sm"
-              onChange={async (e) => {
-                const files = e.target.files;
-                if (!files || files.length === 0) return;
-                if (selectedType === "fira" && files.length > 1) {
-                  for (let i = 0; i < files.length; i++) {
-                    await onAttach(files[i]!, selectedType);
-                  }
+              onChange={(e) => {
+                const files = Array.from(e.target.files ?? []);
+                e.target.value = "";
+                if (files.length === 0) return;
+                if (selectedType === "fira") {
+                  void onAttach(files, selectedType);
                 } else {
-                  onAttach(files[0]!, selectedType, amountOverride || undefined);
+                  void onAttach([files[0]!], selectedType, amountOverride || undefined);
                 }
               }}
             />
@@ -459,7 +458,7 @@ export function Transactions() {
   const [showBatchRef, setShowBatchRef] = useState(false);
   const [batchRefData, setBatchRefData] = useState({
     reference: "",
-    date: new Date().toISOString().slice(0, 10),
+    date: new Date().toLocaleDateString("en-CA"),
     payment_method: "upi",
   });
   const [batchRefProgress, setBatchRefProgress] = useState<string | null>(null);
@@ -1086,11 +1085,13 @@ export function Transactions() {
           uploading={uploading}
           uploadError={uploadError}
           expenseAmount={attachingExpenseAmount}
-          onAttach={async (file, type, amountOverride) => {
+          onAttach={async (files, type, amountOverride) => {
             try {
-              if (type === "fira") await addFira(attachingId, file);
-              else if (type === "bill") await swapBill(attachingRowNum, file);
-              else await addPayment(attachingRowNum, file, amountOverride);
+              for (const file of files) {
+                if (type === "fira") await addFira(attachingId, file);
+                else if (type === "bill") await swapBill(attachingRowNum, file);
+                else await addPayment(attachingRowNum, file, amountOverride);
+              }
               setAttachingId(null);
             } catch {
               /* error is shown in modal via uploadError */

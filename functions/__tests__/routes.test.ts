@@ -230,11 +230,22 @@ describe("CORS and auth middleware", () => {
     );
   });
 
-  it("reflects arbitrary third-party origins too", async () => {
-    const res = await call("/api/dashboard/summary", {
-      headers: { Origin: "https://evil.example.com" },
-    });
-    expect(res.headers.get("Access-Control-Allow-Origin")).toBe("https://evil.example.com");
+  it("does not allow arbitrary third-party origins", async () => {
+    for (const origin of [
+      "https://evil.example.com",
+      "https://localhost.evil.example",
+      "http://evil.pages.dev",
+    ]) {
+      const res = await call("/api/dashboard/summary", { headers: { Origin: origin } });
+      expect(res.headers.get("Access-Control-Allow-Origin")).toBeNull();
+    }
+  });
+
+  it("allows local dev and Pages preview origins", async () => {
+    for (const origin of ["http://localhost:5173", "https://abc123.finance-tracker.pages.dev"]) {
+      const res = await call("/api/dashboard/summary", { headers: { Origin: origin } });
+      expect(res.headers.get("Access-Control-Allow-Origin")).toBe(origin);
+    }
   });
 
   it("answers preflight requests without a token", async () => {
@@ -285,7 +296,7 @@ describe("app.onError", () => {
     expect(await body(res)).toEqual({
       success: false,
       error: "Internal server error",
-      code: "UNAUTHORIZED",
+      code: "INTERNAL_ERROR",
     });
   });
 
@@ -699,6 +710,27 @@ describe("POST /api/expenses/:rowNum/bill", () => {
     );
     expect(res.status).toBe(400);
     expect((await body(res)).error).toBe("Unsupported file type");
+  });
+
+  it("keeps a non-business expense at 0% claimable when its bill is replaced", async () => {
+    const row = [...EXPENSE_ROW];
+    row[4] = "0";
+    vi.mocked(getRow).mockResolvedValueOnce(row);
+    vi.mocked(extractDocument).mockResolvedValueOnce({
+      type: "expense",
+      data: OCR_EXPENSE,
+    } as unknown as Awaited<ReturnType<typeof extractDocument>>);
+
+    const res = await postForm(
+      "/api/expenses/7/bill",
+      fileForm({ name: "new.png", type: "image/png" }),
+    );
+
+    expect(res.status).toBe(200);
+    const written = vi.mocked(updateRow).mock.calls[0]![2];
+    expect(written[3]).toBe("2000");
+    expect(written[4]).toBe("0");
+    expect(written[5]).toBe("0");
   });
 
   it("replaces the bill, applies OCR fields and deletes the old file", async () => {
@@ -1127,6 +1159,22 @@ describe("DELETE /api/transactions/:id", () => {
     expect(getPaymentsForExpense).not.toHaveBeenCalled();
     expect(deleteFromR2).not.toHaveBeenCalled();
     expect(deleteRow).toHaveBeenCalledWith("Income", 4, TEST_ENV);
+  });
+
+  it("also deletes every FIRA file attached to an Income row", async () => {
+    const row = [...INCOME_ROW];
+    row[6] = "FY26-27/FIRA/1_a.pdf, FY26-27/FIRA/2_b.pdf";
+    row[8] = "FY26-27/Invoices-Received/inv.pdf";
+    vi.mocked(getRow).mockResolvedValueOnce(row);
+
+    const res = await call("/api/transactions/Income-4", { method: "DELETE" });
+
+    expect(res.status).toBe(200);
+    expect(vi.mocked(deleteFromR2).mock.calls.map((c) => c[0])).toEqual([
+      "FY26-27/Invoices-Received/inv.pdf",
+      "FY26-27/FIRA/1_a.pdf",
+      "FY26-27/FIRA/2_b.pdf",
+    ]);
   });
 
   it("returns 500 SHEET_ERROR when the row read fails", async () => {

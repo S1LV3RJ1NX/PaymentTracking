@@ -153,6 +153,19 @@ describe("FilePreview FIRA tab", () => {
     expect(await screen.findByTitle("inv.pdf")).toBeInTheDocument();
   });
 
+  it("uses the second tab label for the FIRA tab", async () => {
+    render(
+      <FilePreview
+        fileKey="inv.pdf"
+        firaFileKey="fira/only.pdf"
+        tabLabels={["Skydo Invoice", "Bank FIRA"]}
+        onClose={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "Skydo Invoice" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Bank FIRA" })).toBeInTheDocument();
+  });
+
   it("shows no FIRA picker for a single FIRA file", async () => {
     render(<FilePreview fileKey="inv.pdf" firaFileKey="fira/only.pdf" onClose={vi.fn()} />);
 
@@ -223,7 +236,7 @@ describe("FilePreview payments tab – no payments yet", () => {
     expect(screen.getByText("₹1,000 / ₹1,000")).toBeInTheDocument();
   });
 
-  it("sends no override when the amount is blank and stays quiet on failure", async () => {
+  it("sends no override when the amount is blank and shows an error on failure", async () => {
     const onPaymentsChanged = vi.fn();
     vi.mocked(addExpensePayment).mockRejectedValue(new Error("OCR failed"));
     const { container } = await openPayments({ onPaymentsChanged });
@@ -234,8 +247,13 @@ describe("FilePreview payments tab – no payments yet", () => {
     });
 
     await waitFor(() => expect(addExpensePayment).toHaveBeenCalledWith(12, file, undefined));
-    expect(await screen.findByText("Add Payment Proof")).toBeInTheDocument();
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Couldn't add the payment proof. Please try again.",
+    );
+    expect(screen.getByText("Add Payment Proof")).toBeInTheDocument();
     expect(onPaymentsChanged).not.toHaveBeenCalled();
+    // Cleared so picking the same file again triggers a new upload.
+    expect((container.querySelector('input[type="file"]') as HTMLInputElement).value).toBe("");
   });
 
   it("saves a manual reference prefilled with the invoice amount", async () => {
@@ -286,6 +304,25 @@ describe("FilePreview payments tab – no payments yet", () => {
     await waitFor(() => expect(addManualPayment).toHaveBeenCalled());
     expect(await screen.findByRole("button", { name: "Save Reference" })).toBeEnabled();
     expect(screen.getByPlaceholderText("Reference number *")).toHaveValue("UTR1");
+    expect(screen.getByRole("alert")).toHaveTextContent("Couldn't save the reference.");
+  });
+
+  it("shows the server's error message when it gives one", async () => {
+    vi.mocked(addManualPayment).mockRejectedValue(
+      Object.assign(new Error("Request failed"), {
+        isAxiosError: true,
+        response: { data: { error: "Expenses row 12 not found" } },
+      }),
+    );
+    await openPayments();
+
+    fireEvent.click(screen.getByRole("button", { name: "No file? Enter reference manually" }));
+    fireEvent.change(screen.getByPlaceholderText("Reference number *"), {
+      target: { value: "UTR1" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save Reference" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Expenses row 12 not found");
   });
 
   it("can switch back from the manual form to file upload", async () => {
@@ -379,7 +416,7 @@ describe("FilePreview payments tab – existing payments", () => {
     expect(screen.queryByRole("button", { name: /#2/ })).not.toBeInTheDocument();
   });
 
-  it("ignores delete failures", async () => {
+  it("shows an error when deleting a payment fails", async () => {
     const onPaymentsChanged = vi.fn();
     vi.mocked(deleteExpensePayment).mockRejectedValue(new Error("403"));
     await openPayments(1600, onPaymentsChanged);
@@ -389,6 +426,7 @@ describe("FilePreview payments tab – existing payments", () => {
     await waitFor(() => expect(deleteExpensePayment).toHaveBeenCalledWith(12, 2));
     expect(onPaymentsChanged).not.toHaveBeenCalled();
     expect(screen.getByRole("button", { name: /#2/ })).toBeInTheDocument();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't delete the payment.");
   });
 
   it("adds another proof from the pill bar", async () => {

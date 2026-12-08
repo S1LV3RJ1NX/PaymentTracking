@@ -121,7 +121,8 @@ export type ErrorCode =
   | "STORAGE_ERROR"
   | "SHEET_ERROR"
   | "NOT_FOUND"
-  | "VALIDATION_ERROR";
+  | "VALIDATION_ERROR"
+  | "INTERNAL_ERROR";
 
 export interface ApiError {
   success: false;

@@ -16,7 +16,9 @@ api.interceptors.request.use((config) => {
 api.interceptors.response.use(
   (response) => response,
   (error) => {
-    if (axios.isAxiosError(error) && error.response?.status === 401) {
+    // A failed login is a 401 too; let the login page show its own error instead of reloading.
+    const isLoginAttempt = axios.isAxiosError(error) && error.config?.url === "/auth/login";
+    if (axios.isAxiosError(error) && error.response?.status === 401 && !isLoginAttempt) {
       localStorage.removeItem("token");
       localStorage.removeItem("role");
       window.location.href = "/login";

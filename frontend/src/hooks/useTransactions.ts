@@ -41,6 +41,7 @@ export function useTransactions(fy: string) {
       setRows([]);
       setMonths({});
       setTotal(0);
+      setError("Couldn't load transactions. Please try again.");
     } finally {
       setLoading(false);
     }

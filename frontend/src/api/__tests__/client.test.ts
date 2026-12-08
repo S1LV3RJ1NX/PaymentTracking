@@ -81,6 +81,14 @@ describe("api instance", () => {
     expect(window.location.href).toBe("/login");
   });
 
+  it("does not reload the page when a login attempt is rejected", async () => {
+    await expect(
+      api.post("/auth/login", { username: "u", password: "bad" }, { adapter: failingAdapter(401) }),
+    ).rejects.toMatchObject({ response: { status: 401 } });
+
+    expect(window.location.href).toBe("http://localhost/dashboard");
+  });
+
   it("keeps the session and does not redirect on other errors", async () => {
     localStorage.setItem("token", "valid");
     localStorage.setItem("role", "ca");

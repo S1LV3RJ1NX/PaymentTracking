@@ -199,19 +199,25 @@ export async function recalcPaymentStatus(
   expenseRowNum: number,
   env: Env,
 ): Promise<{ status: string; totalPaid: number }> {
+  // Formatted values may carry a currency symbol or thousands separators (e.g. "₹1,000").
+  const parseMoney = (raw: string | undefined) => parseFloat((raw ?? "").replace(/[^\d.-]/g, ""));
+
   const payments = await getPaymentsForExpense(expenseRowNum, env);
   let totalPaid = 0;
   for (const p of payments) {
-    const amt = parseFloat(p.amount_inr.replace(/,/g, ""));
+    const amt = parseMoney(p.amount_inr);
     if (!isNaN(amt)) totalPaid += amt;
   }
 
   const expRow = await getRow("Expenses", expenseRowNum, env);
-  const invoiceAmt = parseFloat((expRow[3] ?? "0").replace(/,/g, ""));
+  const invoiceAmt = parseMoney(expRow[3]);
 
   let status = "unpaid";
   if (payments.length === 0) {
     status = "unpaid";
+  } else if (isNaN(invoiceAmt)) {
+    // No expense amount recorded, so nothing is known to be outstanding.
+    status = "paid";
   } else if (Math.abs(totalPaid - invoiceAmt) < 1) {
     status = "paid";
   } else if (totalPaid < invoiceAmt) {

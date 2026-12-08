@@ -213,6 +213,16 @@ describe("Transactions: listing, tabs and filters", () => {
     expect(screen.getByText(`0 transactions in ${FY}`)).toBeInTheDocument();
   });
 
+  it("shows a load failure instead of an empty list", async () => {
+    vi.mocked(getTransactions).mockRejectedValue(new Error("Network Error"));
+    renderPage();
+
+    expect(
+      await screen.findByText("Couldn't load transactions. Please try again."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(`No transactions for ${FY}`)).not.toBeInTheDocument();
+  });
+
   it("Income tab loads without a business filter and hides the sub-toggle", async () => {
     const user = userEvent.setup();
     await renderLoaded();
@@ -635,6 +645,25 @@ describe("Transactions: FIRA attach", () => {
     expect(attachFira).toHaveBeenNthCalledWith(1, "Income-3", f1);
     expect(attachFira).toHaveBeenNthCalledWith(2, "Income-3", f2);
     expect(screen.queryByText("Attach FIRA Certificate")).not.toBeInTheDocument();
+  });
+
+  it("keeps the modal open with the error when a later FIRA file fails", async () => {
+    vi.mocked(attachFira)
+      .mockResolvedValueOnce({ firaFileKey: "k" })
+      .mockRejectedValueOnce(new Error("Second file is not a FIRA"));
+    const f1 = new File(["1"], "fira1.pdf", { type: "application/pdf" });
+    const f2 = new File(["2"], "fira2.pdf", { type: "application/pdf" });
+    const user = userEvent.setup();
+    await renderLoaded();
+    await user.click(screen.getByRole("button", { name: "Income" }));
+    await screen.findByText("Globex");
+
+    await user.click(within(rowOf("Globex")).getByLabelText("Attach FIRA"));
+    await user.upload(document.querySelector<HTMLInputElement>('input[type="file"]')!, [f1, f2]);
+
+    await waitFor(() => expect(attachFira).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText("Second file is not a FIRA")).toBeInTheDocument();
+    expect(screen.getByText("Attach FIRA Certificate")).toBeInTheDocument();
   });
 
   it("attaches a single FIRA file and shows errors", async () => {

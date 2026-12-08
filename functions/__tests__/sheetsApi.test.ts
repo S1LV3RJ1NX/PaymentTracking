@@ -335,9 +335,19 @@ describe("recalcPaymentStatus", () => {
     expectCellWrites("partial", "0.3");
   });
 
-  it("treats a missing invoice amount as 0", async () => {
+  it("marks an expense with no recorded amount as paid once a payment exists", async () => {
     setup(["100"], undefined);
-    expect((await recalcPaymentStatus(3, env)).status).toBe("overpaid");
+    expect((await recalcPaymentStatus(3, env)).status).toBe("paid");
+  });
+
+  it("marks an expense with a blank amount as paid, not overpaid", async () => {
+    setup(["100"], "");
+    expect((await recalcPaymentStatus(3, env)).status).toBe("paid");
+  });
+
+  it("reads amounts formatted with a currency symbol", async () => {
+    setup(["₹400", "₹600"], "₹1,000");
+    expect(await recalcPaymentStatus(3, env)).toEqual({ status: "paid", totalPaid: 1000 });
   });
 });
 
