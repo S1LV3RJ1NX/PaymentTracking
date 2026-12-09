@@ -1,6 +1,15 @@
 import type { Env } from "./types";
 import { ExpenseResultSchema } from "./types";
-import { appendRow, getRow, recalcPaymentStatus, updateCell, updateRow } from "./sheets";
+import {
+  appendRow,
+  deleteRow,
+  getPaymentsForExpense,
+  getRow,
+  recalcPaymentStatus,
+  updateCell,
+  updateRow,
+} from "./sheets";
+import { deleteFromR2 } from "./storage";
 import { colsFor, normalizeDate, parseAmount, rowToObject } from "./queries";
 import type { Tab } from "./queries";
 
@@ -191,4 +200,78 @@ export async function markReviewed(env: Env, tab: Tab, rowNum: number): Promise<
   const row = await getRow(tab, rowNum, env);
   if (!row[0]) throw new MutationError(`${tab} row ${rowNum} not found`);
   await updateCell(tab, rowNum, "J", "high", env);
+}
+
+export interface DeleteTransactionOptions {
+  /**
+   * Guard against deleting the wrong row (e.g. a stale id): the row's INR amount must match
+   * within ₹1, and the row must exist. Used by Claude; the web app deletes the row it shows.
+   */
+  expectedAmountInr?: number;
+}
+
+/**
+ * Delete an Income or Expenses row and everything attached to it: its document and FIRA files
+ * in R2 and, for expenses, its payment rows and their proof files. Rows are cleared rather than
+ * removed so other rows keep their numbers (payments reference expenses by row number).
+ */
+export async function deleteTransaction(
+  env: Env,
+  tab: Tab,
+  rowNum: number,
+  options: DeleteTransactionOptions = {},
+): Promise<{ deleted: Record<string, string>; fileDeleted: boolean; paymentsDeleted: number }> {
+  const row = await getRow(tab, rowNum, env);
+
+  if (options.expectedAmountInr !== undefined) {
+    assertDataRow(tab, rowNum);
+    if (!row[0]) throw new MutationError(`${tab} row ${rowNum} not found`);
+    const actual = parseAmount(row[tab === "Income" ? 4 : 3]);
+    if (isNaN(actual) || Math.abs(actual - options.expectedAmountInr) >= 1) {
+      throw new MutationError(
+        `${tab} row ${rowNum} has amount ${row[tab === "Income" ? 4 : 3] || "(blank)"}, ` +
+          `not ${options.expectedAmountInr}; nothing was deleted`,
+      );
+    }
+  }
+
+  const fileKey = row[8] ?? "";
+  const firaKeys =
+    tab === "Income"
+      ? (row[6] ?? "")
+          .split(",")
+          .map((k) => k.trim())
+          .filter(Boolean)
+      : [];
+
+  for (const key of [fileKey, ...firaKeys].filter(Boolean)) {
+    try {
+      await deleteFromR2(key, env);
+    } catch (r2Err) {
+      console.error("[transactions/delete] R2 cleanup failed (continuing):", r2Err);
+    }
+  }
+
+  let paymentsDeleted = 0;
+  if (tab === "Expenses") {
+    try {
+      const payments = await getPaymentsForExpense(rowNum, env);
+      for (const p of payments) {
+        if (p.file_key) {
+          try {
+            await deleteFromR2(p.file_key, env);
+          } catch {
+            /* continue */
+          }
+        }
+        await deleteRow("Payments", p.paymentRow, env);
+        paymentsDeleted++;
+      }
+    } catch (payErr) {
+      console.error("[transactions/delete] Payment cleanup failed (continuing):", payErr);
+    }
+  }
+
+  await deleteRow(tab, rowNum, env);
+  return { deleted: rowToObject(row, colsFor(tab)), fileDeleted: !!fileKey, paymentsDeleted };
 }

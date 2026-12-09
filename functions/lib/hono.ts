@@ -26,7 +26,7 @@ import {
   normalizeDate,
 } from "./queries";
 import type { Tab } from "./queries";
-import { MutationError, addManualPayment, moveBusinessType } from "./mutations";
+import { MutationError, addManualPayment, deleteTransaction, moveBusinessType } from "./mutations";
 
 type HonoEnv = { Bindings: Env; Variables: { role: Role; username: string } };
 
@@ -756,44 +756,8 @@ app.delete("/transactions/:id", ownerOnly, async (c) => {
   const rowNum = parseInt(match[2]!, 10);
 
   try {
-    const row = await getRow(tab, rowNum, c.env);
-    const fileKey = row[8] ?? "";
-    const firaKeys =
-      tab === "Income"
-        ? (row[6] ?? "")
-            .split(",")
-            .map((k) => k.trim())
-            .filter(Boolean)
-        : [];
-
-    for (const key of [fileKey, ...firaKeys].filter(Boolean)) {
-      try {
-        await deleteFromR2(key, c.env);
-      } catch (r2Err) {
-        console.error("[transactions/delete] R2 cleanup failed (continuing):", r2Err);
-      }
-    }
-
-    if (tab === "Expenses") {
-      try {
-        const payments = await getPaymentsForExpense(rowNum, c.env);
-        for (const p of payments) {
-          if (p.file_key) {
-            try {
-              await deleteFromR2(p.file_key, c.env);
-            } catch {
-              /* continue */
-            }
-          }
-          await deleteRow("Payments", p.paymentRow, c.env);
-        }
-      } catch (payErr) {
-        console.error("[transactions/delete] Payment cleanup failed (continuing):", payErr);
-      }
-    }
-
-    await deleteRow(tab, rowNum, c.env);
-    return c.json({ success: true, data: { id, deleted: true, fileDeleted: !!fileKey } });
+    const { fileDeleted } = await deleteTransaction(c.env, tab as Tab, rowNum);
+    return c.json({ success: true, data: { id, deleted: true, fileDeleted } });
   } catch (err) {
     const msg = err instanceof Error ? err.message : "Failed to delete transaction";
     console.error("[transactions/delete]", msg);

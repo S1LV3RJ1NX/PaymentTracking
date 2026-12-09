@@ -20,6 +20,7 @@ import {
   EXPENSE_CATEGORIES,
   addManualPayment,
   asSheetText,
+  deleteTransaction,
   markReviewed,
   moveBusinessType,
   updateTransactionFields,
@@ -383,11 +384,39 @@ export function registerReviewTool(server: McpServer, env: Env): void {
   );
 }
 
+export function registerDeleteTool(server: McpServer, env: Env): void {
+  server.registerTool(
+    "delete_transaction",
+    {
+      title: "Delete a transaction",
+      description:
+        "Permanently delete one Income or Expenses row, its document and FIRA files and, for expenses, its " +
+        "payments. This cannot be undone. Before calling, show the user the row (date, description or client, " +
+        "amount) and get explicit confirmation. Pass the row's INR amount (amount_inr for expenses, inr_amount " +
+        "for income) as expected_amount_inr; if it doesn't match, nothing is deleted.",
+      inputSchema: {
+        id: rowIdSchema,
+        expected_amount_inr: z.number().describe("The row's current INR amount, as a safety check"),
+      },
+      annotations: { ...WRITE, destructiveHint: true, idempotentHint: false },
+    },
+    ({ id, expected_amount_inr }) =>
+      run(async () => {
+        const { tab, rowNum } = parseId(id);
+        const result = await deleteTransaction(env, tab, rowNum, {
+          expectedAmountInr: expected_amount_inr,
+        });
+        return { id, ...result };
+      }),
+  );
+}
+
 export function registerTools(server: McpServer, env: Env, props: McpProps): void {
   registerReadTools(server, env);
   // CA logins get read-only access, mirroring the ownerOnly rule on the REST API.
   if (props.role === "owner") {
     registerWriteTools(server, env);
     registerReviewTool(server, env);
+    registerDeleteTool(server, env);
   }
 }

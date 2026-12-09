@@ -293,9 +293,10 @@ Signing in as Prathamesh gives Claude read and write tools. Signing in as the CA
 | `add_manual_payment`    | Owner only: add a payment with a reference to an expense                 |
 | `update_transaction`    | Owner only: edit fields on an income or expense row, incl. review status |
 | `mark_reviewed`         | Owner only: clear the review flag on one or more rows                    |
+| `delete_transaction`    | Owner only: delete a row with its files and payments (amount must match) |
 | `move_business_type`    | Owner only: switch an expense between business and non-business          |
 
-Deleting rows and uploading documents are only available in the web app.
+Uploading documents is only available in the web app. Claude asks before every change, and deleting a row requires its amount as a check, so a wrong or stale row id can't delete the wrong entry.
 
 Only Claude (claude.ai, Desktop, mobile and Claude Code) can connect. The server accepts Claude's published client identity only, with no open client registration, so other apps and tools such as the MCP Inspector are refused. This also means nobody can write to your KV storage without signing in.
 

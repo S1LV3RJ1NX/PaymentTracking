@@ -11,12 +11,13 @@ vi.mock("../lib/sheets", () => ({
   updateCell: vi.fn().mockResolvedValue(undefined),
   appendRow: vi.fn().mockResolvedValue(20),
   getPaymentsForExpense: vi.fn().mockResolvedValue([]),
+  deleteRow: vi.fn().mockResolvedValue(undefined),
   recalcPaymentStatus: vi.fn().mockResolvedValue({ status: "paid", totalPaid: 1180 }),
   findRowByNetInr: vi.fn(),
   updateFiraColumns: vi.fn(),
 }));
 vi.mock("../lib/ocr", () => ({ extractDocument: vi.fn() }));
-vi.mock("../lib/storage", () => ({ uploadToR2: vi.fn() }));
+vi.mock("../lib/storage", () => ({ uploadToR2: vi.fn(), deleteFromR2: vi.fn() }));
 
 const INCOME_ROWS = [
   ["date", "client"],
@@ -79,6 +80,7 @@ describe("MCP tool access by role", () => {
   const WRITE_TOOLS = [
     "add_manual_expense",
     "add_manual_payment",
+    "delete_transaction",
     "mark_reviewed",
     "move_business_type",
     "update_transaction",
@@ -377,6 +379,71 @@ describe("write tools", () => {
     });
     expect(bad.isError).toBe(true);
     expect(bad.text).toContain("confidence must be one of");
+  });
+
+  it("deletes an expense with its file and payments when the amount matches", async () => {
+    const { getRow, getPaymentsForExpense, deleteRow } = await import("../lib/sheets");
+    const { deleteFromR2 } = await import("../lib/storage");
+    vi.mocked(getRow).mockResolvedValueOnce([...EXPENSE_ROWS[1]!]);
+    vi.mocked(getPaymentsForExpense).mockResolvedValueOnce([
+      { paymentRow: 7, file_key: "pay/p.png" } as Awaited<
+        ReturnType<typeof getPaymentsForExpense>
+      >[0],
+    ]);
+
+    const client = await connect("owner");
+    const { data } = await callJson(client, "delete_transaction", {
+      id: "Expenses-2",
+      expected_amount_inr: 1180,
+    });
+
+    expect(data).toMatchObject({
+      id: "Expenses-2",
+      fileDeleted: true,
+      paymentsDeleted: 1,
+      deleted: { description: "AWS bill", amount_inr: "1180" },
+    });
+    expect(vi.mocked(deleteFromR2).mock.calls.map((c) => c[0])).toEqual(["k4", "pay/p.png"]);
+    expect(vi.mocked(deleteRow).mock.calls.map((c) => [c[0], c[1]])).toEqual([
+      ["Payments", 7],
+      ["Expenses", 2],
+    ]);
+  });
+
+  it("deletes nothing when the amount doesn't match or the row is missing", async () => {
+    const { getRow, deleteRow } = await import("../lib/sheets");
+    const { deleteFromR2 } = await import("../lib/storage");
+    const client = await connect("owner");
+
+    vi.mocked(getRow).mockResolvedValueOnce([...EXPENSE_ROWS[1]!]);
+    const mismatch = await callJson(client, "delete_transaction", {
+      id: "Expenses-2",
+      expected_amount_inr: 3206.3,
+    });
+    expect(mismatch.isError).toBe(true);
+    expect(mismatch.text).toContain("nothing was deleted");
+
+    vi.mocked(getRow).mockResolvedValueOnce([]);
+    const missing = await callJson(client, "delete_transaction", {
+      id: "Expenses-200",
+      expected_amount_inr: 10,
+    });
+    expect(missing.isError).toBe(true);
+
+    const header = await client.callTool({
+      name: "delete_transaction",
+      arguments: { id: "Income-1", expected_amount_inr: 0 },
+    });
+    expect(header.isError).toBe(true);
+
+    expect(deleteRow).not.toHaveBeenCalled();
+    expect(deleteFromR2).not.toHaveBeenCalled();
+  });
+
+  it("marks delete as destructive", async () => {
+    const client = await connect("owner");
+    const tool = (await client.listTools()).tools.find((t) => t.name === "delete_transaction")!;
+    expect(tool.annotations).toMatchObject({ destructiveHint: true, readOnlyHint: false });
   });
 
   it("adds a manual payment with its reference", async () => {
