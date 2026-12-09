@@ -291,7 +291,8 @@ Signing in as Prathamesh gives Claude read and write tools. Signing in as the CA
 | `get_tax_estimate`      | Same tax calculation as the Tax Bucket page, with what-if gross          |
 | `add_manual_expense`    | Owner only: add a bank-debit expense, marked paid                        |
 | `add_manual_payment`    | Owner only: add a payment with a reference to an expense                 |
-| `update_transaction`    | Owner only: edit fields on an income or expense row                      |
+| `update_transaction`    | Owner only: edit fields on an income or expense row, incl. review status |
+| `mark_reviewed`         | Owner only: clear the review flag on one or more rows                    |
 | `move_business_type`    | Owner only: switch an expense between business and non-business          |
 
 Deleting rows and uploading documents are only available in the web app.

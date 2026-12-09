@@ -79,6 +79,7 @@ describe("MCP tool access by role", () => {
   const WRITE_TOOLS = [
     "add_manual_expense",
     "add_manual_payment",
+    "mark_reviewed",
     "move_business_type",
     "update_transaction",
   ];
@@ -325,6 +326,57 @@ describe("write tools", () => {
     expect(written[2][11]).toBe("EUR");
     expect(written[2][4]).toBe("275406.58");
     expect(data.after.client).toBe("Vink S.A.S.");
+  });
+
+  it("marks several rows reviewed and reports rows that couldn't be", async () => {
+    const { getRow, updateCell } = await import("../lib/sheets");
+    vi.mocked(getRow).mockImplementation(async (_tab: string, rowNum: number) =>
+      rowNum === 99 ? [] : ["2026-05-02", "x"],
+    );
+
+    const client = await connect("owner");
+    const { data } = await callJson(client, "mark_reviewed", {
+      ids: ["Expenses-2", "Income-3", "Expenses-99", "Expenses-2"],
+    });
+
+    expect(data.reviewed).toBe(2);
+    expect(data.results).toEqual([
+      { id: "Expenses-2", reviewed: true },
+      { id: "Income-3", reviewed: true },
+      { id: "Expenses-99", reviewed: false, error: "Expenses row 99 not found" },
+    ]);
+    expect(vi.mocked(updateCell).mock.calls).toEqual([
+      ["Expenses", 2, "J", "high", expect.anything()],
+      ["Income", 3, "J", "high", expect.anything()],
+    ]);
+  });
+
+  it("refuses to mark the header row reviewed", async () => {
+    const client = await connect("owner");
+    const res = await client.callTool({
+      name: "mark_reviewed",
+      arguments: { ids: ["Expenses-1"] },
+    });
+    expect(res.isError).toBe(true);
+  });
+
+  it("sets the review flag through update_transaction", async () => {
+    const { getRow, updateRow } = await import("../lib/sheets");
+    vi.mocked(getRow).mockResolvedValue([...EXPENSE_ROWS[1]!]);
+    const client = await connect("owner");
+
+    await callJson(client, "update_transaction", {
+      id: "Expenses-2",
+      fields: { confidence: "Medium" },
+    });
+    expect(vi.mocked(updateRow).mock.calls[0]![2][9]).toBe("medium");
+
+    const bad = await callJson(client, "update_transaction", {
+      id: "Expenses-2",
+      fields: { confidence: "reviewed" },
+    });
+    expect(bad.isError).toBe(true);
+    expect(bad.text).toContain("confidence must be one of");
   });
 
   it("adds a manual payment with its reference", async () => {

@@ -20,6 +20,7 @@ import {
   EXPENSE_CATEGORIES,
   addManualPayment,
   asSheetText,
+  markReviewed,
   moveBusinessType,
   updateTransactionFields,
 } from "../mutations";
@@ -310,7 +311,9 @@ export function registerWriteTools(server: McpServer, env: Env): void {
         `Change fields on one Income or Expenses row; unspecified fields are kept. ` +
         `Editable on Income: ${EDITABLE_FIELDS.Income.join(", ")}. ` +
         `Editable on Expenses: ${EDITABLE_FIELDS.Expenses.join(", ")}. ` +
-        "Claimable amount and payment status are recalculated automatically. Returns the row before and after.",
+        "Claimable amount and payment status are recalculated automatically. " +
+        "confidence (high, medium, low) controls the review flag: anything but high shows as needing review. " +
+        "Returns the row before and after.",
       inputSchema: {
         id: rowIdSchema,
         fields: z
@@ -346,8 +349,45 @@ export function registerWriteTools(server: McpServer, env: Env): void {
   );
 }
 
+export function registerReviewTool(server: McpServer, env: Env): void {
+  server.registerTool(
+    "mark_reviewed",
+    {
+      title: "Mark rows as reviewed",
+      description:
+        "Clear the 'needs review' flag on one or more Income or Expenses rows (sets confidence to high). " +
+        "Use after checking rows listed by list_transactions with needs_review. Other fields are unchanged.",
+      inputSchema: {
+        ids: z.array(rowIdSchema).min(1).max(50).describe('Row ids, e.g. ["Expenses-125"]'),
+      },
+      annotations: { ...WRITE, idempotentHint: true },
+    },
+    ({ ids }) =>
+      run(async () => {
+        const results: Array<{ id: string; reviewed: boolean; error?: string }> = [];
+        for (const id of [...new Set(ids)]) {
+          const { tab, rowNum } = parseId(id);
+          try {
+            await markReviewed(env, tab, rowNum);
+            results.push({ id, reviewed: true });
+          } catch (err) {
+            results.push({
+              id,
+              reviewed: false,
+              error: err instanceof Error ? err.message : String(err),
+            });
+          }
+        }
+        return { reviewed: results.filter((r) => r.reviewed).length, results };
+      }),
+  );
+}
+
 export function registerTools(server: McpServer, env: Env, props: McpProps): void {
   registerReadTools(server, env);
   // CA logins get read-only access, mirroring the ownerOnly rule on the REST API.
-  if (props.role === "owner") registerWriteTools(server, env);
+  if (props.role === "owner") {
+    registerWriteTools(server, env);
+    registerReviewTool(server, env);
+  }
 }

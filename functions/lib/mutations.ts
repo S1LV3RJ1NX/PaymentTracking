@@ -1,6 +1,6 @@
 import type { Env } from "./types";
 import { ExpenseResultSchema } from "./types";
-import { appendRow, getRow, recalcPaymentStatus, updateRow } from "./sheets";
+import { appendRow, getRow, recalcPaymentStatus, updateCell, updateRow } from "./sheets";
 import { colsFor, normalizeDate, parseAmount, rowToObject } from "./queries";
 import type { Tab } from "./queries";
 
@@ -17,9 +17,22 @@ export const EDITABLE_FIELDS: Record<Tab, readonly string[]> = {
     "inr_amount",
     "skydo_prn",
     "fira_ref",
+    "confidence",
   ],
-  Expenses: ["date", "description", "category", "amount_inr", "business_pct", "paid_via", "vendor"],
+  Expenses: [
+    "date",
+    "description",
+    "category",
+    "amount_inr",
+    "business_pct",
+    "paid_via",
+    "vendor",
+    "confidence",
+  ],
 };
+
+/** Rows whose confidence isn't "high" are flagged for review in the app. */
+export const CONFIDENCE_LEVELS = ["high", "medium", "low"] as const;
 
 export class MutationError extends Error {}
 
@@ -120,6 +133,13 @@ function validateField(tab: Tab, field: string, value: string): string {
     }
     return value;
   }
+  if (field === "confidence") {
+    const level = value.toLowerCase();
+    if (!(CONFIDENCE_LEVELS as readonly string[]).includes(level)) {
+      throw new MutationError(`confidence must be one of: ${CONFIDENCE_LEVELS.join(", ")}`);
+    }
+    return level;
+  }
   if (field === "currency") return asSheetText(value.toUpperCase());
   return asSheetText(value);
 }
@@ -163,4 +183,12 @@ export async function updateTransactionFields(
   }
 
   return { before: rowToObject(row, cols), after: rowToObject(updated, cols) };
+}
+
+/** Clear the review flag (confidence column J) on a row, after checking it exists. */
+export async function markReviewed(env: Env, tab: Tab, rowNum: number): Promise<void> {
+  assertDataRow(tab, rowNum);
+  const row = await getRow(tab, rowNum, env);
+  if (!row[0]) throw new MutationError(`${tab} row ${rowNum} not found`);
+  await updateCell(tab, rowNum, "J", "high", env);
 }
